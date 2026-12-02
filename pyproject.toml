@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "parity-cli"
+version = "0.1.0"
+description = "Lightweight CLI powered by DuckDB to compare two Parquet datasets and produce a structured parity report."
+requires-python = ">=3.10"
+dependencies = [
+    "duckdb",
+    "typer",
+    "rich",
+]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[project.scripts]
+parity = "parity_cli.cli:app"
+
+[tool.setuptools.packages.find]
+where = ["src"]
