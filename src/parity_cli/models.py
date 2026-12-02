@@ -70,6 +70,10 @@ class RowCountParity:
     only_in_target_count: int
     only_in_source_samples: list[dict[str, Any]] = field(default_factory=list)
     only_in_target_samples: list[dict[str, Any]] = field(default_factory=list)
+    source_duplicate_keys: int = 0
+    target_duplicate_keys: int = 0
+    source_duplicate_key_samples: list[dict[str, Any]] = field(default_factory=list)
+    target_duplicate_key_samples: list[dict[str, Any]] = field(default_factory=list)
     is_match: bool = True
 
 

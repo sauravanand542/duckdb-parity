@@ -239,6 +239,130 @@ def test_cli_diff_exit_codes_and_json_out(make_parquet, tmp_path: Path) -> None:
         ["diff", src, tgt_bad, "--keys", "id", "--tol", "1e-6", "--json-out", str(json_fail)],
     )
     assert res_fail.exit_code == 1
+    assert "id=1: 1.0 -> 2.0" in res_fail.output
+    assert "(float_tolerance_exceeded)" in res_fail.output
     fail_payload = json.loads(json_fail.read_text(encoding="utf-8"))
     assert fail_payload["is_parity"] is False
     assert fail_payload["values"]["column_mismatches"]["val"]["mismatch_count"] == 1
+
+
+def test_nan_and_inf_float_comparisons(make_parquet) -> None:
+    src_match = make_parquet(
+        "src_nan_inf_ok.parquet",
+        """
+        SELECT * FROM (VALUES
+            (1, 'nan'::DOUBLE),
+            (2, 'inf'::DOUBLE),
+            (3, '-inf'::DOUBLE)
+        ) AS t(id, v)
+        """,
+    )
+    tgt_match = make_parquet(
+        "tgt_nan_inf_ok.parquet",
+        """
+        SELECT * FROM (VALUES
+            (1, 'nan'::DOUBLE),
+            (2, 'inf'::DOUBLE),
+            (3, '-inf'::DOUBLE)
+        ) AS t(id, v)
+        """,
+    )
+    ok_report = run_parity_check(src_match, tgt_match, key_columns=["id"])
+    assert ok_report.is_parity is True
+    assert ok_report.values is not None and ok_report.values.is_match is True
+
+    src_diff = make_parquet(
+        "src_nan_inf_diff.parquet",
+        """
+        SELECT * FROM (VALUES
+            (1, 'nan'::DOUBLE),
+            (2, 'inf'::DOUBLE),
+            (3, 'nan'::DOUBLE),
+            (4, 'inf'::DOUBLE)
+        ) AS t(id, v)
+        """,
+    )
+    tgt_diff = make_parquet(
+        "tgt_nan_inf_diff.parquet",
+        """
+        SELECT * FROM (VALUES
+            (1, 1.0::DOUBLE),
+            (2, '-inf'::DOUBLE),
+            (3, 'inf'::DOUBLE),
+            (4, 1.0::DOUBLE)
+        ) AS t(id, v)
+        """,
+    )
+    diff_report = run_parity_check(src_diff, tgt_diff, key_columns=["id"])
+    assert diff_report.is_parity is False
+    assert diff_report.values is not None
+    mm = diff_report.values.column_mismatches["v"]
+    assert mm.mismatch_count == 4
+    assert mm.value_mismatch_count == 4
+    assert [s["keys"]["id"] for s in mm.samples] == [1, 2, 3, 4]
+
+
+def test_duplicate_primary_keys(make_parquet) -> None:
+    src = make_parquet(
+        "src_dup.parquet",
+        "SELECT (i % 7) AS id, i AS v FROM range(14) t(i)",
+    )
+    tgt = make_parquet(
+        "tgt_dup.parquet",
+        "SELECT 1 AS id, 10 AS v UNION ALL SELECT 1 AS id, 20 AS v",
+    )
+
+    report = run_parity_check(src, tgt, key_columns=["id"])
+    assert report.is_parity is False
+    assert report.error_type == "DuplicateKeyError"
+    assert report.error is not None
+    assert report.values is None
+    assert report.row_counts is not None
+    assert report.row_counts.is_match is False
+    assert report.row_counts.source_duplicate_keys == 7
+    assert report.row_counts.target_duplicate_keys == 1
+    assert len(report.row_counts.source_duplicate_key_samples) == 5
+    assert report.row_counts.target_duplicate_key_samples == [{"id": 1}]
+
+
+def test_non_finite_tolerance_rejected(make_parquet) -> None:
+    src = make_parquet("src_tol.parquet", "SELECT 1 AS id, 1.0 AS v")
+    tgt = make_parquet("tgt_tol.parquet", "SELECT 1 AS id, 1.0 AS v")
+
+    for bad_tol in (float("inf"), float("-inf"), float("nan"), -0.1):
+        report = run_parity_check(src, tgt, key_columns=["id"], float_tolerance=bad_tol)
+        assert report.is_parity is False
+        assert report.error_type == "ValueError"
+
+
+def test_incompatible_column_fallback(make_parquet) -> None:
+    src = make_parquet("src_incompat.parquet", "SELECT 1 AS id, 10 AS ok_col, 5::INTEGER AS bad_col")
+    tgt = make_parquet("tgt_incompat.parquet", "SELECT 1 AS id, 20 AS ok_col, 'abc'::VARCHAR AS bad_col")
+
+    report = run_parity_check(src, tgt, key_columns=["id"])
+    assert report.is_parity is False
+    assert report.values is not None
+    assert report.values.is_match is False
+    assert report.values.column_mismatches["ok_col"].mismatch_count == 1
+    assert report.values.column_mismatches["bad_col"].error is not None
+
+
+def test_cli_schema_details_and_markup_escape(make_parquet) -> None:
+    runner = CliRunner()
+    src = make_parquet(
+        "cli_schema_src.parquet",
+        "SELECT 1 AS id, 10::INTEGER AS num, '[red]a[/red]'::VARCHAR AS txt, 1 AS only_src",
+    )
+    tgt = make_parquet(
+        "cli_schema_tgt.parquet",
+        "SELECT 1 AS id, 10::BIGINT AS num, '[bold]b[/bold]'::VARCHAR AS txt, 2 AS only_tgt",
+    )
+
+    res = runner.invoke(app, ["diff", src, tgt, "--keys", "id"])
+    assert res.exit_code == 1
+    normalized = " ".join(res.output.split())
+    assert "only_src" in normalized
+    assert "only_tgt" in normalized
+    assert "INTEGER" in normalized and "BIGINT" in normalized
+    assert "[red]a[/red]" in normalized
+    assert "[bold]b[/bold]" in normalized

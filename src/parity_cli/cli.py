@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
 
 from parity_cli.engine import run_parity_check
-from parity_cli.models import ParityReport
+from parity_cli.models import ParityReport, SchemaParity
 
 app = typer.Typer(
     name="parity",
@@ -23,16 +25,43 @@ def _status_badge(passed: bool) -> str:
     return "[bold green]PASS[/bold green]" if passed else "[bold red]FAIL[/bold red]"
 
 
+def _format_sample(sample: dict[str, Any]) -> str:
+    keys_part = ", ".join(f"{k}={v}" for k, v in sample["keys"].items())
+    return (
+        f"{keys_part}: {sample['source_value']} -> {sample['target_value']} "
+        f"({sample['category']})"
+    )
+
+
+def _render_schema_mismatches(schema: SchemaParity) -> None:
+    if schema.missing_columns:
+        cols = ", ".join(escape(c) for c in schema.missing_columns)
+        console.print(f"[bold red]Missing columns (in source only):[/bold red] {cols}")
+    if schema.extra_columns:
+        cols = ", ".join(escape(c) for c in schema.extra_columns)
+        console.print(f"[bold yellow]Extra columns (in target only):[/bold yellow] {cols}")
+    if schema.type_mismatches:
+        tm_table = Table(title="Schema Type Mismatches", show_header=True, header_style="bold red")
+        tm_table.add_column("Column", style="bold")
+        tm_table.add_column("Source Type")
+        tm_table.add_column("Target Type")
+        for tm in schema.type_mismatches:
+            tm_table.add_row(escape(tm.column), escape(tm.source_type), escape(tm.target_type))
+        console.print(tm_table)
+
+
 def _render_report(report: ParityReport) -> None:
     """Render a concise color-coded parity summary table using Rich."""
     overall = "[bold green]PARITY PASS[/bold green]" if report.is_parity else "[bold red]PARITY FAIL[/bold red]"
+    keys_str = escape(",".join(report.key_columns))
     console.print(
-        f"\n{overall}  [dim]{report.source_path}[/dim] vs [dim]{report.target_path}[/dim] "
-        f"(keys={','.join(report.key_columns)}, tol={report.float_tolerance})"
+        f"\n{overall}  [dim]{escape(report.source_path)}[/dim] vs [dim]{escape(report.target_path)}[/dim] "
+        f"(keys={keys_str}, tol={report.float_tolerance})"
     )
 
     if report.error:
-        console.print(f"[bold red]Error ({report.error_type or 'Error'}):[/bold red] {report.error}")
+        err_type = escape(report.error_type or "Error")
+        console.print(f"[bold red]Error ({err_type}):[/bold red] {escape(report.error)}")
 
     table = Table(title="Parity Summary", show_header=True, header_style="bold cyan")
     table.add_column("Check", style="bold")
@@ -53,6 +82,10 @@ def _render_report(report: ParityReport) -> None:
             f"source={rc.source_count}, target={rc.target_count}, "
             f"only_in_source={rc.only_in_source_count}, only_in_target={rc.only_in_target_count}"
         )
+        if rc.source_duplicate_keys or rc.target_duplicate_keys:
+            details += (
+                f", dup_src={rc.source_duplicate_keys}, dup_tgt={rc.target_duplicate_keys}"
+            )
         table.add_row("Row Counts", _status_badge(rc.is_match), details)
 
     if report.values is not None:
@@ -66,6 +99,9 @@ def _render_report(report: ParityReport) -> None:
 
     console.print(table)
 
+    if report.schema is not None and not report.schema.is_match:
+        _render_schema_mismatches(report.schema)
+
     if report.values and report.values.column_mismatches:
         col_table = Table(title="Column Mismatches", show_header=True, header_style="bold yellow")
         col_table.add_column("Column", style="bold")
@@ -75,13 +111,13 @@ def _render_report(report: ParityReport) -> None:
         col_table.add_column("Sample Failure")
 
         for col_name, cm in report.values.column_mismatches.items():
-            sample_str = cm.error or (str(cm.samples[0]) if cm.samples else "-")
+            raw_sample = cm.error or (_format_sample(cm.samples[0]) if cm.samples else "-")
             col_table.add_row(
-                col_name,
-                cm.data_type,
+                escape(col_name),
+                escape(cm.data_type),
                 str(cm.mismatch_count),
                 str(cm.null_mismatch_count),
-                sample_str,
+                escape(raw_sample),
             )
         console.print(col_table)
 
