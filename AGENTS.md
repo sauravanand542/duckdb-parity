@@ -2,7 +2,7 @@
 
 ## Environment & Tooling
 - Always use the local virtual environment at `.venv/bin/python` and `.venv/bin/pytest`. Never install packages globally.
-- Keep dependencies minimal: stick to `duckdb`, `typer`, `rich`, and `pytest`. Do not add `pandas`, `polars`, or heavy wrappers unless explicitly requested.
+- Keep dependencies minimal: stick to `duckdb`, `sqlglot`, `typer`, `rich`, and `pytest`. Do not add `pandas`, `polars`, or heavy wrappers unless explicitly requested.
 
 ## Architecture & Coding Standards
 - Keep the parity engine (`src/parity_cli/engine.py`) 100% deterministic DuckDB SQL—no LLM calls inside the diff engine.

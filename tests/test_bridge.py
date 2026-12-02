@@ -1,0 +1,238 @@
+"""Tests for T-SQL translator, incremental Parquet offloader, and bridge benchmark CLI."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import duckdb
+from typer.testing import CliRunner
+
+from parity_cli.benchmark import run_bridge_benchmark
+from parity_cli.cli import app
+from parity_cli.offload import attach_and_offload, offload_to_parquet
+from parity_cli.tsql import translate_tsql_to_duckdb
+
+
+def test_tsql_translation_and_table_rewrite() -> None:
+    tsql = """
+        SELECT TOP 5
+            o.[order id],
+            ISNULL(o.amount, 0) AS safe_amount,
+            DATEADD(day, 7, o.order_date) AS due_date,
+            GETDATE() AS run_ts
+        FROM dbo.Orders AS o
+        JOIN customers c ON o.customer_id = c.id
+    """
+    table_map = {
+        "dbo.orders": "/data/orders.parquet",
+        "dbo.customers": "/data/customers.parquet",
+    }
+    res = translate_tsql_to_duckdb(tsql, table_map=table_map)
+
+    assert res.error is None
+    assert "LIMIT 5" in res.duckdb_sql
+    assert '"order id"' in res.duckdb_sql
+    assert "coalesce(o.amount, 0)" in res.duckdb_sql.lower()
+    assert "INTERVAL" in res.duckdb_sql.upper()
+    assert "CURRENT_TIMESTAMP" in res.duckdb_sql.upper()
+    assert "read_parquet('/data/orders.parquet') AS o" in res.duckdb_sql
+    assert "read_parquet('/data/customers.parquet') AS c" in res.duckdb_sql
+    assert res.rewritten_tables == {
+        "dbo.Orders": "/data/orders.parquet",
+        "customers": "/data/customers.parquet",
+    }
+
+
+def test_tsql_invalid_returns_structured_error() -> None:
+    res = translate_tsql_to_duckdb("SELECT FROM WHERE (")
+    assert res.error is not None
+    assert res.duckdb_sql == ""
+
+    empty_res = translate_tsql_to_duckdb("   ")
+    assert empty_res.error is not None
+
+
+def test_full_and_incremental_watermark_offload(tmp_path: Path) -> None:
+    out_dir = tmp_path / "orders_parquet"
+    con = duckdb.connect(database=":memory:")
+    try:
+        con.execute("CREATE TABLE orders (id INT, amount DOUBLE, updated_seq INT)")
+        con.execute("INSERT INTO orders VALUES (1, 10.0, 100), (2, 20.0, 101), (3, 30.0, 102)")
+
+        # 1. Initial full offload
+        r1 = offload_to_parquet(con, "orders", out_dir, watermark_column="updated_seq")
+        assert r1.error is None
+        assert r1.mode == "full"
+        assert r1.rows_exported == 3
+        assert len(r1.files_written) == 1
+        assert r1.previous_watermark is None
+        assert r1.new_watermark == 102
+
+        # 2. Insert 2 new rows + 1 unchanged/older watermark row
+        con.execute("INSERT INTO orders VALUES (4, 40.0, 103), (5, 50.0, 104), (6, 60.0, 101)")
+        r2 = offload_to_parquet(con, "orders", out_dir, watermark_column="updated_seq")
+        assert r2.error is None
+        assert r2.mode == "incremental"
+        assert r2.rows_exported == 2
+        assert len(r2.files_written) == 1
+        assert r2.previous_watermark == 102
+        assert r2.new_watermark == 104
+
+        # 3. Third run with no new rows exports 0 rows and writes no files
+        r3 = offload_to_parquet(con, "orders", out_dir, watermark_column="updated_seq")
+        assert r3.error is None
+        assert r3.mode == "incremental"
+        assert r3.rows_exported == 0
+        assert r3.files_written == []
+        assert r3.previous_watermark == 104
+        assert r3.new_watermark == 104
+
+        # Verify total exported rows across parquet files == 5 (initial 3 + 2 incremental)
+        glob_path = str(out_dir / "**" / "*.parquet").replace("'", "''")
+        total = con.execute(f"SELECT COUNT(*) FROM read_parquet('{glob_path}')").fetchone()[0]
+        assert total == 5
+    finally:
+        con.close()
+
+
+def test_attach_and_offload_duckdb_uri_and_cli(tmp_path: Path) -> None:
+    db_path = tmp_path / "source.duckdb"
+    c = duckdb.connect(str(db_path))
+    try:
+        c.execute("CREATE TABLE items (id INT, wm INT)")
+        c.execute("INSERT INTO items VALUES (1, 10), (2, 20)")
+    finally:
+        c.close()
+
+    out_dir = tmp_path / "cli_offload"
+    runner = CliRunner()
+    res = runner.invoke(
+        app,
+        [
+            "offload",
+            "--source-uri",
+            f"duckdb://{db_path}",
+            "--table",
+            "items",
+            "--out",
+            str(out_dir),
+            "--watermark-col",
+            "wm",
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    assert (out_dir / "part_0000.parquet").exists()
+
+    # Unsupported scheme returns structured error
+    err_report = attach_and_offload("unknown://host/db", "items", tmp_path / "bad_out")
+    assert err_report.error is not None
+
+
+def test_bridge_benchmark_and_cli(tmp_path: Path) -> None:
+    orders_pq = tmp_path / "orders.parquet"
+    ref_ok_pq = tmp_path / "ref_ok.parquet"
+    ref_drift_pq = tmp_path / "ref_drift.parquet"
+    sql_file = tmp_path / "agg.sql"
+
+    con = duckdb.connect(database=":memory:")
+    try:
+        con.execute(
+            f"""
+            COPY (
+                SELECT * FROM (VALUES
+                    (1, 'us', 10.0::DOUBLE),
+                    (2, 'us', NULL::DOUBLE),
+                    (3, 'eu', 25.5::DOUBLE)
+                ) AS t(id, region, amount)
+            ) TO '{str(orders_pq).replace("'", "''")}' (FORMAT PARQUET)
+            """
+        )
+        con.execute(
+            f"""
+            COPY (
+                SELECT * FROM (VALUES
+                    ('eu', 1::BIGINT, 25.5::DOUBLE),
+                    ('us', 2::BIGINT, 10.0::DOUBLE)
+                ) AS t(region, order_cnt, total_amt)
+            ) TO '{str(ref_ok_pq).replace("'", "''")}' (FORMAT PARQUET)
+            """
+        )
+        con.execute(
+            f"""
+            COPY (
+                SELECT * FROM (VALUES
+                    ('eu', 1::BIGINT, 25.5::DOUBLE),
+                    ('us', 2::BIGINT, 99.0::DOUBLE)
+                ) AS t(region, order_cnt, total_amt)
+            ) TO '{str(ref_drift_pq).replace("'", "''")}' (FORMAT PARQUET)
+            """
+        )
+    finally:
+        con.close()
+
+    tsql = """
+        SELECT
+            o.[region],
+            COUNT(*) AS order_cnt,
+            SUM(ISNULL(o.amount, 0)) AS total_amt
+        FROM dbo.orders o
+        GROUP BY o.[region]
+    """
+    sql_file.write_text(tsql, encoding="utf-8")
+
+    bench_ok = run_bridge_benchmark(
+        tsql=tsql,
+        table_map={"dbo.orders": str(orders_pq)},
+        reference_parquet=str(ref_ok_pq),
+        key_columns=["region"],
+        source_elapsed_ms=25.0,
+    )
+    assert bench_ok.error is None
+    assert bench_ok.parity.is_parity is True
+    assert bench_ok.duckdb_elapsed_ms > 0
+    assert bench_ok.speedup > 0
+
+    runner = CliRunner()
+    # Translate CLI from .sql file
+    t_res = runner.invoke(app, ["translate", str(sql_file), "--map", f"dbo.orders={orders_pq}"])
+    assert t_res.exit_code == 0, t_res.output
+    assert "read_parquet(" in t_res.output
+
+    # Bench CLI pass
+    json_out = tmp_path / "bench.json"
+    b_ok = runner.invoke(
+        app,
+        [
+            "bench",
+            "--tsql",
+            str(sql_file),
+            "--map",
+            f"dbo.orders={orders_pq}",
+            "--reference",
+            str(ref_ok_pq),
+            "--keys",
+            "region",
+            "--json-out",
+            str(json_out),
+        ],
+    )
+    assert b_ok.exit_code == 0, b_ok.output
+    assert json.loads(json_out.read_text(encoding="utf-8"))["parity"]["is_parity"] is True
+
+    # Bench CLI drift -> exit 1
+    b_fail = runner.invoke(
+        app,
+        [
+            "bench",
+            "--tsql",
+            tsql,
+            "--map",
+            f"dbo.orders={orders_pq}",
+            "--reference",
+            str(ref_drift_pq),
+            "--keys",
+            "region",
+        ],
+    )
+    assert b_fail.exit_code == 1

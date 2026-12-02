@@ -9,6 +9,7 @@ description = "Lightweight CLI powered by DuckDB to compare two Parquet datasets
 requires-python = ">=3.10"
 dependencies = [
     "duckdb",
+    "sqlglot>=25.0",
     "typer",
     "rich",
 ]
