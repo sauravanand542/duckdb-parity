@@ -105,3 +105,19 @@ Restore Microsoft's official `AdventureWorksDW2022` star-schema backup into the 
 docker compose -f demo/docker-compose.yml up -d
 python demo/run_adventureworks_demo.py
 ```
+
+### Real-Data Benchmark (`WideWorldImportersDW-Full.bak`)
+
+Restore Microsoft's official `WideWorldImportersDW` backup (testing non-`dbo` schemas `Fact.*` / `Dimension.*`, spaces in table and column names, and multi-file restore), offload `Fact.Sale`, `Dimension.City`, and `Dimension.Stock Item` to Parquet, and verify star-schema parity:
+
+```bash
+python demo/run_wwi_demo.py
+```
+
+### Million-Row Real Operational Benchmark (NYC TLC Yellow Taxi)
+
+Download public January 2024 NYC Yellow Taxi trips and taxi zone lookup tables, load them into SQL Server 2022, verify full + 5% incremental watermark offload (`trip_id`), and benchmark a multi-table join query (`--rows 0` loads all ~2.96M rows):
+
+```bash
+python demo/run_nyc_taxi_demo.py --rows 1000000
+```

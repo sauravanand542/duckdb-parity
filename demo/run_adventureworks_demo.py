@@ -214,10 +214,9 @@ def main() -> None:
         con.close()
     print(f"[aw-demo] SQL Server live query latency: {source_ms:.3f} ms")
 
-    # Step 5: Translate T-SQL & run parity bench
-    print("\n[aw-demo] Step 5/5: Translating T-SQL and verifying multi-table parity via parity bench...")
+    # Step 5: Verify parity & speedup via parity bench
+    print("\n[aw-demo] Step 5/5: Verifying multi-table parity via parity bench...")
     map_args = [arg for tbl, path in table_map.items() for arg in ("--map", f"{tbl}={path}")]
-    _run_cli("translate", str(SQL_FILE), *map_args)
     _run_cli(
         "bench",
         "--tsql", str(SQL_FILE),
