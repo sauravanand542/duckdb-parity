@@ -139,6 +139,9 @@ def offload_to_parquet(
             rows_exported = int(con.execute(f"SELECT COUNT(*) FROM {table_sql}").fetchone()[0])
             new_wm = None
 
+        for stale_file in existing_files:
+            stale_file.unlink(missing_ok=True)
+
         files_written = _export_relation(
             con, table_sql, output_dir, part_idx=0, partition_by=partition_by, append=False
         )
@@ -176,7 +179,10 @@ def attach_and_offload(
             con.execute("INSTALL sqlite; LOAD sqlite;")
             con.execute(f"ATTACH {_ql(target)} AS src_db (TYPE SQLITE, READ_ONLY); USE src_db;")
         elif source_uri.startswith(("mssql://", "sqlserver://")):
-            con.execute("INSTALL mssql; LOAD mssql;")
+            try:
+                con.execute("INSTALL mssql FROM community; LOAD mssql;")
+            except duckdb.Error:
+                con.execute("INSTALL mssql; LOAD mssql;")
             con.execute(f"ATTACH {_ql(source_uri)} AS src_db (TYPE MSSQL, READ_ONLY); USE src_db;")
         else:
             raise ValueError(

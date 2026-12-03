@@ -236,3 +236,70 @@ def test_bridge_benchmark_and_cli(tmp_path: Path) -> None:
         ],
     )
     assert b_fail.exit_code == 1
+
+
+def test_offload_directory_expands_glob_in_translate_and_benchmark(tmp_path: Path) -> None:
+    out_dir = tmp_path / "orders_dir"
+    ref_pq = tmp_path / "ref_orders.parquet"
+    con = duckdb.connect(database=":memory:")
+    try:
+        con.execute("CREATE TABLE orders (id INT, region VARCHAR, amount DOUBLE, wm INT)")
+        con.execute("INSERT INTO orders VALUES (1, 'us', 10.0, 1), (2, 'eu', 20.0, 2)")
+        r1 = offload_to_parquet(con, "orders", out_dir, watermark_column="wm")
+        assert r1.rows_exported == 2
+
+        con.execute("INSERT INTO orders VALUES (3, 'us', 30.0, 3)")
+        r2 = offload_to_parquet(con, "orders", out_dir, watermark_column="wm")
+        assert r2.rows_exported == 1
+
+        con.execute(
+            f"COPY (SELECT region, COUNT(*) AS cnt, SUM(amount) AS total FROM orders GROUP BY region) "
+            f"TO '{str(ref_pq).replace(chr(39), chr(39)*2)}' (FORMAT PARQUET)"
+        )
+    finally:
+        con.close()
+
+    tsql = "SELECT region, COUNT(*) AS cnt, SUM(amount) AS total FROM dbo.orders GROUP BY region"
+    tr = translate_tsql_to_duckdb(tsql, table_map={"dbo.orders": str(out_dir)})
+    expected_glob = str(out_dir / "**" / "*.parquet")
+    assert tr.error is None
+    assert f"read_parquet('{expected_glob}')" in tr.duckdb_sql
+    assert tr.rewritten_tables["dbo.orders"] == expected_glob
+
+    bench = run_bridge_benchmark(
+        tsql=tsql,
+        table_map={"dbo.orders": str(out_dir)},
+        reference_parquet=str(ref_pq),
+        key_columns=["region"],
+    )
+    assert bench.error is None
+    assert bench.parity.is_parity is True
+
+
+def test_full_offload_removes_stale_incremental_parts(tmp_path: Path) -> None:
+    out_dir = tmp_path / "orders_cleanup"
+    con = duckdb.connect(database=":memory:")
+    try:
+        con.execute("CREATE TABLE orders (id INT, wm INT)")
+        con.execute("INSERT INTO orders VALUES (1, 10), (2, 20)")
+        offload_to_parquet(con, "orders", out_dir, watermark_column="wm")
+
+        con.execute("INSERT INTO orders VALUES (3, 30)")
+        offload_to_parquet(con, "orders", out_dir, watermark_column="wm")
+        assert (out_dir / "part_0000.parquet").exists()
+        assert (out_dir / "part_0001.parquet").exists()
+
+        # Re-run full offload (watermark_column=None) after replacing table contents
+        con.execute("DELETE FROM orders WHERE id = 2")
+        full_report = offload_to_parquet(con, "orders", out_dir, watermark_column=None)
+        assert full_report.error is None
+        assert full_report.mode == "full"
+        assert full_report.rows_exported == 2
+        assert (out_dir / "part_0000.parquet").exists()
+        assert not (out_dir / "part_0001.parquet").exists()
+
+        glob_path = str(out_dir / "**" / "*.parquet").replace("'", "''")
+        total = con.execute(f"SELECT COUNT(*) FROM read_parquet('{glob_path}')").fetchone()[0]
+        assert total == 2
+    finally:
+        con.close()

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
 import json
+from pathlib import Path
 
 import sqlglot
 from sqlglot import exp
@@ -29,8 +30,12 @@ def _normalize_table_map(table_map: dict[str, str]) -> dict[str, str]:
     normalized: dict[str, str] = {}
     for raw_key, path in table_map.items():
         key = raw_key.strip().lower()
-        if key:
-            normalized[key] = path
+        if not key:
+            continue
+        candidate = Path(path)
+        if candidate.is_dir():
+            path = str(candidate / "**" / "*.parquet")
+        normalized[key] = path
     return normalized
 
 

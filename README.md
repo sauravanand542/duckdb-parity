@@ -1,0 +1,84 @@
+# parity-cli
+
+**Deterministic DuckDB Parquet parity verifier & T-SQL-to-DuckDB offload bridge.**
+
+Compare Parquet datasets with pure DuckDB SQL, incrementally offload relational tables (DuckDB, SQLite, SQL Server) into Parquet, translate T-SQL analytical queries to DuckDB SQL via `sqlglot`, and verify end-to-end query parity and latency.
+
+## Quickstart
+
+```bash
+python -m venv .venv
+source .venv/bin/activate
+pip install -e ".[dev]"
+```
+
+Run the test suite:
+
+```bash
+pytest -q
+```
+
+## Commands
+
+### 1. `parity diff` — Compare two Parquet datasets
+
+```bash
+parity diff source.parquet target.parquet \
+  --keys order_id,line_id \
+  --tol 1e-6 \
+  --json-out report.json
+```
+
+Exits `0` on full schema, row-count, and value parity; exits `1` on any mismatch or error.
+
+### 2. `parity offload` — Full & incremental Parquet export
+
+```bash
+parity offload \
+  --source-uri duckdb:///path/to/orders.duckdb \
+  --table orders \
+  --out ./parquet_out/orders \
+  --watermark-col updated_seq
+```
+
+Supports `duckdb://`, `sqlite://`, and `mssql://` source URIs. The first run writes `part_0000.parquet`; subsequent runs with `--watermark-col` export only rows strictly newer than `MAX(watermark_col)` into new `part_XXXX.parquet` files (skipping writes when zero new rows exist). Re-running without `--watermark-col` performs a clean full refresh and removes stale incremental parts.
+
+### 3. `parity translate` — Rewrite T-SQL into DuckDB SQL
+
+```bash
+parity translate "SELECT TOP 5 [order id], ISNULL(amount, 0), DATEADD(day, 7, order_date) FROM dbo.orders o" \
+  --map dbo.orders=./parquet_out/orders
+```
+
+Accepts either a raw T-SQL string or a `.sql` file path. Directory mappings automatically expand to `<dir>/**/*.parquet`, and table aliases and CTEs are preserved.
+
+### 4. `parity bench` — End-to-end latency & parity check
+
+```bash
+parity bench \
+  --tsql query.sql \
+  --map dbo.orders=./parquet_out/orders \
+  --reference reference_output.parquet \
+  --keys region \
+  --tol 1e-6 \
+  --json-out bench_report.json
+```
+
+Translates the T-SQL query, executes it against the mapped Parquet files in DuckDB, records `duckdb_elapsed_ms` (and speedup if `--source-ms` is provided), and runs `parity diff` against `--reference`. Exits `0` on full parity, `1` on mismatch or error.
+
+## Edge Cases Handled
+
+- **`NaN` and `Inf` floats**: Treats `NaN == NaN`, `+Inf == +Inf`, and `-Inf == -Inf` as matches while flagging `NaN` vs. finite/`Inf` and `+Inf` vs. `-Inf` as mismatches (`ISFINITE`-guarded tolerance checks).
+- **`NULL` vs. non-`NULL`**: `IS DISTINCT FROM` and explicit NULL-mismatch counters treat `NULL == NULL` as a match and `NULL != value` as a mismatch.
+- **Floating-point & `DECIMAL` tolerance**: Explicit `ABS(a - b) > tol` checks with non-finite tolerance validation (`NaN`, `Inf`, negative values rejected).
+- **Duplicate primary keys**: Detects duplicate keys on source/target before joining and skips value comparison (`DuplicateKeyError`) to prevent Cartesian blowups.
+- **Single-pass value aggregation**: Aggregates per-column mismatch counts and total mismatched rows in one `INNER JOIN` scan, falling back per column only if mixed column types raise a DuckDB error, and fetches `LIMIT 5` samples only for mismatched columns.
+- **Incremental watermark sync**: Queries `MAX(watermark_column)` across existing Parquet parts (`**/*.parquet`) and skips empty deltas.
+
+## One-Command Local Demo
+
+Run a self-contained 100,000-row local offload, T-SQL translation, and parity/latency benchmark in `/tmp/parity_demo`:
+
+```bash
+python demo/run_demo.py
+```
