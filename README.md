@@ -96,3 +96,12 @@ docker compose -f demo/docker-compose.yml up -d
 python demo/run_mssql_demo.py
 docker compose -f demo/docker-compose.yml down
 ```
+
+### Real-Data Benchmark (`AdventureWorksDW2022.bak`)
+
+Restore Microsoft's official `AdventureWorksDW2022` star-schema backup into the running SQL Server 2022 container, offload `FactInternetSales`, `DimProduct`, and `DimSalesTerritory` to Parquet, and verify multi-table T-SQL query parity and speedup:
+
+```bash
+docker compose -f demo/docker-compose.yml up -d
+python demo/run_adventureworks_demo.py
+```

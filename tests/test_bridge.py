@@ -44,6 +44,15 @@ def test_tsql_translation_and_table_rewrite() -> None:
     }
 
 
+def test_tsql_float_cast_maps_to_duckdb_double() -> None:
+    res = translate_tsql_to_duckdb(
+        "SELECT SUM(CAST(f.SalesAmount AS FLOAT)) AS total_sales FROM dbo.FactInternetSales f",
+        table_map={"dbo.FactInternetSales": "/data/fact.parquet"},
+    )
+    assert res.error is None
+    assert "CAST(f.SalesAmount AS DOUBLE)" in res.duckdb_sql
+
+
 def test_tsql_invalid_returns_structured_error() -> None:
     res = translate_tsql_to_duckdb("SELECT FROM WHERE (")
     assert res.error is not None

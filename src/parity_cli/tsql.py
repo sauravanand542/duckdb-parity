@@ -86,6 +86,17 @@ def translate_tsql_to_duckdb(
             if cte.alias_or_name
         }
 
+        for dt in tree.find_all(exp.DataType):
+            if dt.this == exp.DataType.Type.FLOAT:
+                # T-SQL FLOAT (default 53-bit) is 64-bit IEEE double, whereas DuckDB FLOAT is 32-bit REAL.
+                params = dt.expressions
+                precision = None
+                if params and isinstance(params[0], exp.DataTypeParam) and params[0].this.is_int:
+                    precision = int(params[0].this.name)
+                if precision is None or precision > 24:
+                    dt.set("this", exp.DataType.Type.DOUBLE)
+                    dt.set("expressions", [])
+
         for table in list(tree.find_all(exp.Table)):
             if not table.name:
                 continue
