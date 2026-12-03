@@ -4,6 +4,10 @@
 
 Compare Parquet datasets with pure DuckDB SQL, incrementally offload relational tables (DuckDB, SQLite, SQL Server) into Parquet, translate T-SQL analytical queries to DuckDB SQL via `sqlglot`, and verify end-to-end query parity and latency.
 
+## Demo
+
+<!-- TODO: Embed recorded demo video/GIF here -->
+
 ## Quickstart
 
 ```bash
@@ -81,4 +85,14 @@ Run a self-contained 100,000-row local offload, T-SQL translation, and parity/la
 
 ```bash
 python demo/run_demo.py
+```
+
+## Live SQL Server vs. DuckDB Benchmark (Docker)
+
+Run a live 500,000-row SQL Server 2022 vs. DuckDB + Parquet offload, incremental sync, and parity benchmark with zero ODBC drivers (uses DuckDB's `mssql` community extension):
+
+```bash
+docker compose -f demo/docker-compose.yml up -d
+python demo/run_mssql_demo.py
+docker compose -f demo/docker-compose.yml down
 ```

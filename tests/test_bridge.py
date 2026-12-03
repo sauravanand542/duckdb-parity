@@ -10,7 +10,7 @@ from typer.testing import CliRunner
 
 from parity_cli.benchmark import run_bridge_benchmark
 from parity_cli.cli import app
-from parity_cli.offload import attach_and_offload, offload_to_parquet
+from parity_cli.offload import _mssql_uri_to_conn_str, attach_and_offload, offload_to_parquet
 from parity_cli.tsql import translate_tsql_to_duckdb
 
 
@@ -303,3 +303,25 @@ def test_full_offload_removes_stale_incremental_parts(tmp_path: Path) -> None:
         assert total == 2
     finally:
         con.close()
+
+
+def test_mssql_uri_to_conn_str() -> None:
+    # URL-encoded password with '!' and '@', default port (1433) and default database (master)
+    conn_default = _mssql_uri_to_conn_str("mssql://sa:Parity%21%402026@db.internal")
+    assert conn_default == (
+        "Server=db.internal,1433;Database=master;"
+        "User Id=sa;Password=Parity!@2026;TrustServerCertificate=yes"
+    )
+
+    # Custom port, database, sqlserver:// scheme, and explicit trust_server_certificate=no
+    conn_custom = _mssql_uri_to_conn_str(
+        "sqlserver://app_user:p%40ss%21@sql.example.com:11433/parity_demo?trust_server_certificate=no"
+    )
+    assert conn_custom == (
+        "Server=sql.example.com,11433;Database=parity_demo;"
+        "User Id=app_user;Password=p@ss!;TrustServerCertificate=no"
+    )
+
+    # Passthrough ADO.NET Server=... connection string unchanged
+    raw_ado = "Server=localhost,1433;Database=parity_demo;User Id=sa;Password=ParityDemo!2026;TrustServerCertificate=yes"
+    assert _mssql_uri_to_conn_str(raw_ado) == raw_ado

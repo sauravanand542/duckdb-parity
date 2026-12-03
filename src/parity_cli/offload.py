@@ -6,6 +6,7 @@ from dataclasses import asdict, dataclass, field
 import json
 from pathlib import Path
 import time
+from urllib.parse import parse_qs, unquote, urlparse
 
 import duckdb
 
@@ -42,6 +43,31 @@ def _ql(value: str) -> str:
 
 def _quote_table_ref(table_name: str) -> str:
     return ".".join(_qi(p.strip()) for p in table_name.split(".") if p.strip())
+
+
+def _mssql_uri_to_conn_str(uri: str) -> str:
+    """Convert mssql:// or sqlserver:// URI into DuckDB ADO.NET connection string."""
+    lower = uri.strip().lower()
+    if not lower.startswith(("mssql://", "sqlserver://")):
+        if "server=" in lower:
+            return uri
+        raise ValueError(f"Invalid SQL Server URI or connection string: {uri}")
+
+    parsed = urlparse(uri)
+    host = parsed.hostname or "localhost"
+    port = parsed.port or 1433
+    database = unquote(parsed.path.lstrip("/")) or "master"
+    user = unquote(parsed.username or "")
+    password = unquote(parsed.password or "")
+
+    query_params = {k.lower(): [v.lower() for v in vals] for k, vals in parse_qs(parsed.query).items()}
+    trust_vals = query_params.get("trust_server_certificate") or query_params.get("trustservercertificate") or []
+    trust = "no" if any(v in ("no", "false", "0") for v in trust_vals) else "yes"
+
+    return (
+        f"Server={host},{port};Database={database};"
+        f"User Id={user};Password={password};TrustServerCertificate={trust}"
+    )
 
 
 def _next_part_index(existing_files: list[Path]) -> int:
@@ -178,12 +204,18 @@ def attach_and_offload(
             target = source_uri[len("sqlite://") :]
             con.execute("INSTALL sqlite; LOAD sqlite;")
             con.execute(f"ATTACH {_ql(target)} AS src_db (TYPE SQLITE, READ_ONLY); USE src_db;")
-        elif source_uri.startswith(("mssql://", "sqlserver://")):
+        elif source_uri.lower().startswith(("mssql://", "sqlserver://")) or "server=" in source_uri.lower():
             try:
                 con.execute("INSTALL mssql FROM community; LOAD mssql;")
             except duckdb.Error:
                 con.execute("INSTALL mssql; LOAD mssql;")
-            con.execute(f"ATTACH {_ql(source_uri)} AS src_db (TYPE MSSQL, READ_ONLY); USE src_db;")
+            conn_str = _mssql_uri_to_conn_str(source_uri)
+            con.execute(f"ATTACH {_ql(conn_str)} AS src_db (TYPE mssql, READ_ONLY); USE src_db;")
+            if "." not in source_table:
+                try:
+                    con.execute(f"SELECT 1 FROM {_quote_table_ref(source_table)} LIMIT 0")
+                except duckdb.Error:
+                    source_table = f"dbo.{source_table}"
         else:
             raise ValueError(
                 f"Unsupported source URI scheme: {source_uri}. Expected duckdb://, sqlite://, or mssql://."
