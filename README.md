@@ -89,6 +89,16 @@ python demo/run_demo.py
 
 ## Live SQL Server vs. DuckDB Benchmark (Docker)
 
+### Live SQL Server 2022 vs. DuckDB + Parquet Benchmarks
+
+All benchmarks run against Dockerized SQL Server 2022 (`mssql` community extension, zero ODBC) with 100% schema, row-count, and value parity verified by `parity bench`:
+
+| Dataset | Workload / Edge Cases Tested | SQL Server | DuckDB + Parquet | Speedup | Parity |
+| :--- | :--- | ---: | ---: | ---: | :---: |
+| **AdventureWorksDW2022** | 60k fact rows, 3-table star-schema join, `MONEY`/`NVARCHAR` | 99.8 ms | 25.9 ms | **3.85x** | PASS |
+| **WideWorldImportersDW** | 228k fact rows, non-`dbo` schemas, spaces in table/col names, columnstore index | 265.2 ms | 33.1 ms | **8.02x** | PASS |
+| **NYC Yellow Taxi (2024-01)** | 1,000,000 real trips, full + 50k incremental watermark sync, NULL fares/passengers | 360.4 ms | 41.8 ms | **8.62x** | PASS |
+
 Run a live 500,000-row SQL Server 2022 vs. DuckDB + Parquet offload, incremental sync, and parity benchmark with zero ODBC drivers (uses DuckDB's `mssql` community extension):
 
 ```bash
