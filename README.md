@@ -6,7 +6,17 @@ Compare Parquet datasets with pure DuckDB SQL, incrementally offload relational 
 
 ## Demo
 
-<!-- TODO: Embed recorded demo video/GIF here -->
+https://github.com/user-attachments/assets/70d1ae8f-e6a1-4c94-9d4b-31fb81f2374c
+
+### Live SQL Server 2022 vs. DuckDB + Parquet Benchmarks
+
+All benchmarks run against Dockerized SQL Server 2022 using DuckDB's `mssql` community extension (zero ODBC drivers) with 100% schema, row-count, and value parity verified by `parity bench`:
+
+| Dataset | Workload / Edge Cases Tested | SQL Server | DuckDB + Parquet | Speedup | Parity |
+| :--- | :--- | ---: | ---: | ---: | :---: |
+| **AdventureWorksDW2022** | 60k fact rows, 3-table star-schema join, `MONEY`/`NVARCHAR` | 99.8 ms | 25.9 ms | **3.85x** | PASS |
+| **WideWorldImportersDW** | 228k fact rows, non-`dbo` schemas, spaces in table/col names, columnstore index | 265.2 ms | 33.1 ms | **8.02x** | PASS |
+| **NYC Yellow Taxi (2024-01)** | 1,000,000 real trips, full + 50k incremental watermark sync, NULL fares/passengers | 195.2 ms | 23.6 ms | **8.27x** | PASS |
 
 ## Quickstart
 
@@ -79,7 +89,9 @@ Translates the T-SQL query, executes it against the mapped Parquet files in Duck
 - **Single-pass value aggregation**: Aggregates per-column mismatch counts and total mismatched rows in one `INNER JOIN` scan, falling back per column only if mixed column types raise a DuckDB error, and fetches `LIMIT 5` samples only for mismatched columns.
 - **Incremental watermark sync**: Queries `MAX(watermark_column)` across existing Parquet parts (`**/*.parquet`) and skips empty deltas.
 
-## One-Command Local Demo
+## Running the Demos
+
+### Local Quickstart Demo (No Docker)
 
 Run a self-contained 100,000-row local offload, T-SQL translation, and parity/latency benchmark in `/tmp/parity_demo`:
 
@@ -87,47 +99,35 @@ Run a self-contained 100,000-row local offload, T-SQL translation, and parity/la
 python demo/run_demo.py
 ```
 
-## Live SQL Server vs. DuckDB Benchmark (Docker)
+### Live SQL Server 2022 Benchmarks (Docker)
 
-### Live SQL Server 2022 vs. DuckDB + Parquet Benchmarks
-
-All benchmarks run against Dockerized SQL Server 2022 (`mssql` community extension, zero ODBC) with 100% schema, row-count, and value parity verified by `parity bench`:
-
-| Dataset | Workload / Edge Cases Tested | SQL Server | DuckDB + Parquet | Speedup | Parity |
-| :--- | :--- | ---: | ---: | ---: | :---: |
-| **AdventureWorksDW2022** | 60k fact rows, 3-table star-schema join, `MONEY`/`NVARCHAR` | 99.8 ms | 25.9 ms | **3.85x** | PASS |
-| **WideWorldImportersDW** | 228k fact rows, non-`dbo` schemas, spaces in table/col names, columnstore index | 265.2 ms | 33.1 ms | **8.02x** | PASS |
-| **NYC Yellow Taxi (2024-01)** | 1,000,000 real trips, full + 50k incremental watermark sync, NULL fares/passengers | 360.4 ms | 41.8 ms | **8.62x** | PASS |
-
-Run a live 500,000-row SQL Server 2022 vs. DuckDB + Parquet offload, incremental sync, and parity benchmark with zero ODBC drivers (uses DuckDB's `mssql` community extension):
+Start the SQL Server 2022 container once:
 
 ```bash
 docker compose -f demo/docker-compose.yml up -d
-python demo/run_mssql_demo.py
-docker compose -f demo/docker-compose.yml down
 ```
 
-### Real-Data Benchmark (`AdventureWorksDW2022.bak`)
+Then run any of the live SQL Server benchmarks:
 
-Restore Microsoft's official `AdventureWorksDW2022` star-schema backup into the running SQL Server 2022 container, offload `FactInternetSales`, `DimProduct`, and `DimSalesTerritory` to Parquet, and verify multi-table T-SQL query parity and speedup:
+- **Synthetic 500k-row offload + incremental sync:**
+  ```bash
+  python demo/run_mssql_demo.py
+  ```
+- **AdventureWorksDW2022 (Microsoft official `.bak`):** Restores `AdventureWorksDW2022`, offloads `FactInternetSales`, `DimProduct`, and `DimSalesTerritory`, and verifies 3-table star-schema parity:
+  ```bash
+  python demo/run_adventureworks_demo.py
+  ```
+- **WideWorldImportersDW (Microsoft official `.bak`):** Restores `WideWorldImportersDW` (testing non-`dbo` schemas `Fact.*` / `Dimension.*`, spaces in table/column names, and columnstore tables) and verifies star-schema parity:
+  ```bash
+  python demo/run_wwi_demo.py
+  ```
+- **NYC Yellow Taxi (1M+ real operational trips):** Downloads public January 2024 NYC TLC trips and taxi zones, runs full + 5% incremental watermark offload (`trip_id`), and benchmarks a multi-table join (`--rows 0` loads all ~2.96M rows):
+  ```bash
+  python demo/run_nyc_taxi_demo.py --rows 1000000
+  ```
+
+Tear down the container when finished:
 
 ```bash
-docker compose -f demo/docker-compose.yml up -d
-python demo/run_adventureworks_demo.py
-```
-
-### Real-Data Benchmark (`WideWorldImportersDW-Full.bak`)
-
-Restore Microsoft's official `WideWorldImportersDW` backup (testing non-`dbo` schemas `Fact.*` / `Dimension.*`, spaces in table and column names, and multi-file restore), offload `Fact.Sale`, `Dimension.City`, and `Dimension.Stock Item` to Parquet, and verify star-schema parity:
-
-```bash
-python demo/run_wwi_demo.py
-```
-
-### Million-Row Real Operational Benchmark (NYC TLC Yellow Taxi)
-
-Download public January 2024 NYC Yellow Taxi trips and taxi zone lookup tables, load them into SQL Server 2022, verify full + 5% incremental watermark offload (`trip_id`), and benchmark a multi-table join query (`--rows 0` loads all ~2.96M rows):
-
-```bash
-python demo/run_nyc_taxi_demo.py --rows 1000000
+docker compose -f demo/docker-compose.yml down -v
 ```
