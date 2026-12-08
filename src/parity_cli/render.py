@@ -144,8 +144,23 @@ def render_offload(report: OffloadReport) -> None:
     table.add_row("Files Written", str(len(report.files_written)))
     if report.watermark_column:
         table.add_row("Watermark Column", escape(report.watermark_column))
-        table.add_row("Previous Watermark", escape(str(report.previous_watermark)))
-        table.add_row("New Watermark", escape(str(report.new_watermark)))
+        if report.watermark_key:
+            table.add_row("Watermark Key", escape(report.watermark_key))
+            prev_cp = (
+                f"({report.previous_watermark}, {report.previous_watermark_key})"
+                if report.previous_watermark is not None
+                else "None"
+            )
+            new_cp = (
+                f"({report.new_watermark}, {report.new_watermark_key})"
+                if report.new_watermark is not None
+                else "None"
+            )
+            table.add_row("Previous Checkpoint", escape(prev_cp))
+            table.add_row("New Checkpoint", escape(new_cp))
+        else:
+            table.add_row("Previous Watermark", escape(str(report.previous_watermark)))
+            table.add_row("New Watermark", escape(str(report.new_watermark)))
     table.add_row("Elapsed", f"{report.elapsed_ms:.3f} ms")
     console.print(table)
 

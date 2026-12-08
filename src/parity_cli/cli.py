@@ -101,6 +101,11 @@ def offload(
     table: str = typer.Option(..., "--table", help="Source table name to export."),
     out: Path = typer.Option(..., "--out", help="Destination directory for Parquet output."),
     watermark_col: str | None = typer.Option(None, "--watermark-col", help="Incremental watermark column."),
+    watermark_key: str | None = typer.Option(
+        None,
+        "--watermark-key",
+        help="Optional tie-breaker key column for composite (watermark, key) cursor.",
+    ),
     partition_by: str | None = typer.Option(None, "--partition-by", help="Optional partition column."),
 ) -> None:
     """Offload a source database table to Parquet in full or incremental mode."""
@@ -110,6 +115,7 @@ def offload(
         output_dir=out,
         watermark_column=watermark_col,
         partition_by=partition_by,
+        watermark_key=watermark_key,
     )
     render_offload(report)
     raise typer.Exit(code=1 if report.error else 0)

@@ -334,3 +334,145 @@ def test_mssql_uri_to_conn_str() -> None:
     # Passthrough ADO.NET Server=... connection string unchanged
     raw_ado = "Server=localhost,1433;Database=parity_demo;User Id=sa;Password=ParityDemo!2026;TrustServerCertificate=yes"
     assert _mssql_uri_to_conn_str(raw_ado) == raw_ado
+
+
+def test_composite_watermark_tie_incremental_offload_cli(tmp_path: Path) -> None:
+    db_path = tmp_path / "tie_source.duckdb"
+    out_dir = tmp_path / "tie_out"
+    con = duckdb.connect(str(db_path))
+    try:
+        con.execute("CREATE TABLE events (watermark INT, id INT, payload VARCHAR)")
+        con.execute("INSERT INTO events VALUES (101, 1, 'a'), (102, 1, 'b')")
+    finally:
+        con.close()
+
+    runner = CliRunner()
+    r1 = runner.invoke(
+        app,
+        [
+            "offload",
+            "--source-uri", f"duckdb://{db_path}",
+            "--table", "events",
+            "--out", str(out_dir),
+            "--watermark-col", "watermark",
+            "--watermark-key", "id",
+        ],
+    )
+    assert r1.exit_code == 0, r1.output
+    assert "Watermark Key" in r1.output
+    assert "(102, 1)" in r1.output
+
+    # Insert a same-watermark tie (102, 2) and a newer watermark row (103, 1)
+    con = duckdb.connect(str(db_path))
+    try:
+        con.execute("INSERT INTO events VALUES (102, 2, 'tie'), (103, 1, 'newer')")
+    finally:
+        con.close()
+
+    r2 = runner.invoke(
+        app,
+        [
+            "offload",
+            "--source-uri", f"duckdb://{db_path}",
+            "--table", "events",
+            "--out", str(out_dir),
+            "--watermark-col", "watermark",
+            "--watermark-key", "id",
+        ],
+    )
+    assert r2.exit_code == 0, r2.output
+    assert "(102, 1)" in r2.output
+    assert "(103, 1)" in r2.output
+    assert (out_dir / "part_0001.parquet").exists()
+
+    # Check exported rows in part_0001 and total rows across all parts (zero duplicates)
+    check_con = duckdb.connect(database=":memory:")
+    try:
+        part1_rows = check_con.execute(
+            f"SELECT watermark, id, payload FROM read_parquet('{out_dir / 'part_0001.parquet'}') ORDER BY watermark, id"
+        ).fetchall()
+        assert part1_rows == [(102, 2, "tie"), (103, 1, "newer")]
+
+        glob_path = str(out_dir / "**" / "*.parquet").replace("'", "''")
+        all_rows = check_con.execute(
+            f"SELECT watermark, id, payload FROM read_parquet('{glob_path}') ORDER BY watermark, id"
+        ).fetchall()
+        assert all_rows == [(101, 1, "a"), (102, 1, "b"), (102, 2, "tie"), (103, 1, "newer")]
+    finally:
+        check_con.close()
+
+    # Third incremental run with no new rows exports 0 rows and creates no new file
+    r3 = runner.invoke(
+        app,
+        [
+            "offload",
+            "--source-uri", f"duckdb://{db_path}",
+            "--table", "events",
+            "--out", str(out_dir),
+            "--watermark-col", "watermark",
+            "--watermark-key", "id",
+        ],
+    )
+    assert r3.exit_code == 0, r3.output
+    assert not (out_dir / "part_0002.parquet").exists()
+
+
+def test_composite_watermark_timestamp_and_string_literals(tmp_path: Path) -> None:
+    out_dir = tmp_path / "ts_tie_out"
+    con = duckdb.connect(database=":memory:")
+    try:
+        con.execute("CREATE TABLE logs (updated_at TIMESTAMP, row_id VARCHAR)")
+        con.execute(
+            "INSERT INTO logs VALUES "
+            "(TIMESTAMP '2026-01-01 10:00:00', 'a1'), "
+            "(TIMESTAMP '2026-01-01 10:00:00', 'a2')"
+        )
+        r1 = offload_to_parquet(
+            con, "logs", out_dir, watermark_column="updated_at", watermark_key="row_id"
+        )
+        assert r1.error is None
+        assert r1.rows_exported == 2
+        assert r1.new_watermark_key == "a2"
+
+        con.execute(
+            "INSERT INTO logs VALUES "
+            "(TIMESTAMP '2026-01-01 10:00:00', 'b1'), "
+            "(TIMESTAMP '2026-01-01 10:00:01', 'a0')"
+        )
+        r2 = offload_to_parquet(
+            con, "logs", out_dir, watermark_column="updated_at", watermark_key="row_id"
+        )
+        assert r2.error is None
+        assert r2.rows_exported == 2
+        assert r2.new_watermark_key == "a0"
+    finally:
+        con.close()
+
+
+def test_watermark_key_without_watermark_col_fails(tmp_path: Path) -> None:
+    db_path = tmp_path / "err_source.duckdb"
+    con = duckdb.connect(str(db_path))
+    try:
+        con.execute("CREATE TABLE events (id INT)")
+        con.execute("INSERT INTO events VALUES (1)")
+        api_report = offload_to_parquet(
+            con, "events", tmp_path / "api_out", watermark_column=None, watermark_key="id"
+        )
+        assert api_report.error is not None
+        assert "watermark_key" in api_report.error
+    finally:
+        con.close()
+
+    runner = CliRunner()
+    res = runner.invoke(
+        app,
+        [
+            "offload",
+            "--source-uri", f"duckdb://{db_path}",
+            "--table", "events",
+            "--out", str(tmp_path / "cli_out"),
+            "--watermark-key", "id",
+        ],
+    )
+    assert res.exit_code == 1
+    assert "watermark_key" in res.output

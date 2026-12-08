@@ -52,10 +52,11 @@ parity offload \
   --source-uri duckdb:///path/to/orders.duckdb \
   --table orders \
   --out ./parquet_out/orders \
-  --watermark-col updated_seq
+  --watermark-col updated_seq \
+  --watermark-key order_id
 ```
 
-Supports `duckdb://`, `sqlite://`, and `mssql://` source URIs. The first run writes `part_0000.parquet`; subsequent runs with `--watermark-col` export only rows strictly newer than `MAX(watermark_col)` into new `part_XXXX.parquet` files (skipping writes when zero new rows exist). Re-running without `--watermark-col` performs a clean full refresh and removes stale incremental parts.
+Supports `duckdb://`, `sqlite://`, and `mssql://` source URIs. The first run writes `part_0000.parquet`; subsequent runs with `--watermark-col` export only rows strictly newer than `MAX(watermark_col)` into new `part_XXXX.parquet` files (skipping writes when zero new rows exist). Add optional `--watermark-key` to use a composite `(watermark, key)` checkpoint so rows arriving later with the same watermark value are never skipped. Re-running without `--watermark-col` performs a clean full refresh and removes stale incremental parts.
 
 ### 3. `parity translate` — Rewrite T-SQL into DuckDB SQL
 
@@ -87,7 +88,7 @@ Translates the T-SQL query, executes it against the mapped Parquet files in Duck
 - **Floating-point & `DECIMAL` tolerance**: Explicit `ABS(a - b) > tol` checks with non-finite tolerance validation (`NaN`, `Inf`, negative values rejected).
 - **Duplicate primary keys**: Detects duplicate keys on source/target before joining and skips value comparison (`DuplicateKeyError`) to prevent Cartesian blowups.
 - **Single-pass value aggregation**: Aggregates per-column mismatch counts and total mismatched rows in one `INNER JOIN` scan, falling back per column only if mixed column types raise a DuckDB error, and fetches `LIMIT 5` samples only for mismatched columns.
-- **Incremental watermark sync**: Queries `MAX(watermark_column)` across existing Parquet parts (`**/*.parquet`) and skips empty deltas.
+- **Incremental watermark sync**: Queries `MAX(watermark_column)` across existing Parquet parts (`**/*.parquet`) and skips empty deltas. With `--watermark-key`, tracks a composite `(watermark, key)` checkpoint using an expanded `(w > last_w) OR (w = last_w AND k > last_k)` predicate (T-SQL compatible) so same-watermark ties are never missed.
 
 ## Running the Demos
 

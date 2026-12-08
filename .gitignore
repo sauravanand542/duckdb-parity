@@ -8,3 +8,4 @@ build/
 *.parquet
 report.json
 HANDOFF.md
+*.mp4
